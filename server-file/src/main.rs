@@ -38,12 +38,26 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 2 {
-        eprintln!("Usage: {} <host:port>", args[0]);
-        std::process::exit(1);
+    // 1. Tải cấu hình từ .env (hỗ trợ ENV_FILE tùy chỉnh)
+    if let Ok(env_file) = env::var("ENV_FILE") {
+        println!("📄 Loading config from: {}", env_file);
+        let _ = dotenv::from_filename(&env_file);
+    } else {
+        dotenv::dotenv().ok();
     }
-    let server_addr = &args[1];
+
+    let args: Vec<String> = env::args().collect();
+    // 2. Lấy server_addr: ưu tiên CLI args[1], fallback sang QUIC_ADDR hoặc PORT trong .env
+    let server_addr = if args.len() >= 2 {
+        args[1].clone()
+    } else if let Ok(addr) = env::var("QUIC_ADDR") {
+        addr
+    } else if let Ok(port) = env::var("PORT") {
+        format!("0.0.0.0:{}", port)
+    } else {
+        eprintln!("Usage: {} <host:port> or configure QUIC_ADDR in .env", args[0]);
+        std::process::exit(1);
+    };
 
     // Lấy port để tạo tên thư mục log riêng biệt (vd: log_7081)
     let port = server_addr.split(':').last().unwrap_or("unknown");

@@ -32,6 +32,14 @@ struct DownloadSession {
     address[] confirmations;
     bool isConfirmed;
 }
+
+struct ServerConfig {
+    uint256 id;
+    string name;
+    string httpUrl;
+    string httpsUrl;
+}
+
 contract Files is Initializable, UUPSUpgradeable {
     // --- EVENTS ---
     event FileAdded(bytes32 fileKey, string name, uint64 contentLen);
@@ -60,8 +68,25 @@ contract Files is Initializable, UUPSUpgradeable {
     event DownloadKeyConfirmed(bytes32 downloadKey, bytes32 fileKey);
     event PauseStatusChanged(bool isPaused);
     event SystemFlagChanged(bytes32 indexed flag, bool value);
+    event ServerAdded(
+        uint256 indexed id,
+        string name,
+        string httpUrl,
+        string httpsUrl
+    );
+    event ServerUpdated(
+        uint256 indexed id,
+        string name,
+        string httpUrl,
+        string httpsUrl
+    );
+    event ServerRemoved(uint256 indexed id);
+
     // --- STORAGE ---
-    string[] public rustServerAddresses;
+    mapping(uint256 => ServerConfig) public serverConfigs;
+    mapping(uint256 => bool) public serverExists;
+    uint256[] public serverIds;
+    mapping(uint256 => uint256) private _serverIdIndex;
 
     mapping(bytes32 => Info) public mKeyToFileInfo;
     mapping(bytes32 => DownloadSession) public mDownloadKeyToSession;
@@ -143,22 +168,110 @@ contract Files is Initializable, UUPSUpgradeable {
         address newImplementation
     ) internal override onlyOwner {}
 
-    function setRustServerAddresses(
-        string[] memory _addresses
-    ) external virtual onlyOwner {
-        delete rustServerAddresses;
-        for (uint i = 0; i < _addresses.length; i++) {
-            rustServerAddresses.push(_addresses[i]);
-        }
+    // --- Server Config Management ---
+
+    /// @dev Validate common server config fields before adding or updating.
+    function _validateServerParams(
+        string calldata name,
+        string calldata httpUrl,
+        string calldata httpsUrl
+    ) internal pure {
+        require(bytes(name).length > 0, "Server name is required");
+        require(
+            bytes(httpUrl).length > 0 || bytes(httpsUrl).length > 0,
+            "At least one URL required"
+        );
     }
 
-    function getRustServerAddresses()
+    /// @notice Add a new server configuration with a manually assigned ID.
+    function addServer(
+        uint256 id,
+        string calldata name,
+        string calldata httpUrl,
+        string calldata httpsUrl
+    ) external virtual onlyOwner {
+        require(id > 0, "ID must be greater than 0");
+        require(!serverExists[id], "Server ID already exists");
+        _validateServerParams(name, httpUrl, httpsUrl);
+
+        serverConfigs[id] = ServerConfig({
+            id: id,
+            name: name,
+            httpUrl: httpUrl,
+            httpsUrl: httpsUrl
+        });
+        serverExists[id] = true;
+        _serverIdIndex[id] = serverIds.length;
+        serverIds.push(id);
+
+        emit ServerAdded(id, name, httpUrl, httpsUrl);
+    }
+
+    /// @notice Update an existing server configuration by ID.
+    function updateServer(
+        uint256 id,
+        string calldata name,
+        string calldata httpUrl,
+        string calldata httpsUrl
+    ) external virtual onlyOwner {
+        require(serverExists[id], "Server does not exist");
+        _validateServerParams(name, httpUrl, httpsUrl);
+
+        ServerConfig storage config = serverConfigs[id];
+        config.name = name;
+        config.httpUrl = httpUrl;
+        config.httpsUrl = httpsUrl;
+
+        emit ServerUpdated(id, name, httpUrl, httpsUrl);
+    }
+
+    /// @notice Remove a server configuration by ID using O(1) swap-and-pop.
+    function removeServer(uint256 id) external virtual onlyOwner {
+        require(serverExists[id], "Server does not exist");
+
+        uint256 indexToRemove = _serverIdIndex[id];
+        uint256 lastIndex = serverIds.length - 1;
+
+        if (indexToRemove != lastIndex) {
+            uint256 lastId = serverIds[lastIndex];
+            serverIds[indexToRemove] = lastId;
+            _serverIdIndex[lastId] = indexToRemove;
+        }
+
+        serverIds.pop();
+        delete _serverIdIndex[id];
+        delete serverConfigs[id];
+        delete serverExists[id];
+
+        emit ServerRemoved(id);
+    }
+
+    /// @notice Return all configured servers in a single call.
+    function getAllServers()
         external
         view
         virtual
-        returns (string[] memory)
+        returns (ServerConfig[] memory)
     {
-        return rustServerAddresses;
+        uint256 total = serverIds.length;
+        ServerConfig[] memory list = new ServerConfig[](total);
+        for (uint256 i = 0; i < total; i++) {
+            list[i] = serverConfigs[serverIds[i]];
+        }
+        return list;
+    }
+
+    /// @notice Return a single server configuration by ID.
+    function getServer(
+        uint256 id
+    ) external view virtual returns (ServerConfig memory) {
+        require(serverExists[id], "Server does not exist");
+        return serverConfigs[id];
+    }
+
+    /// @notice Return total number of configured servers.
+    function getServerCount() external view virtual returns (uint256) {
+        return serverIds.length;
     }
 
     // --- System Status & Flag Management ---

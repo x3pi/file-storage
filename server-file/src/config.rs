@@ -16,9 +16,7 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_env() -> Result<Self> {
-        // ✅ Load from custom .env file if ENV_FILE is set
         if let Ok(env_file) = std::env::var("ENV_FILE") {
-            println!("📄 Loading config from: {}", env_file);
             let _ = dotenv::from_filename(&env_file);
         } else {
             dotenv::dotenv().ok();
