@@ -3,9 +3,12 @@ use alloy::primitives::Address;
 use sha2::{Digest, Sha256};
 
 pub struct AppConfig {
-    pub rpc_url: String, // Dùng cho HTTP (eth_call)
     #[allow(dead_code)]
-    pub rpc_url_ws: String, // Dùng cho WebSockets (subscribe trong tương lai)
+    pub rpc_url: String, // Endpoint HTTP chính / fallback
+    pub rpc_urls: Vec<String>, // Danh sách toàn bộ các RPC HTTP theo thứ tự ưu tiên
+    #[allow(dead_code)]
+    pub rpc_url_ws: String, // Endpoint WS chính
+    pub ws_urls: Vec<String>, // Danh sách toàn bộ các WS theo thứ tự ưu tiên
     pub registry_address: Address,
     pub private_key: String,
     pub storage_root: String,
@@ -26,10 +29,46 @@ impl AppConfig {
             .context("Missing required environment variable: ADMIN_LOG_PASSWORD")?;
         let admin_log_password_hash = hex::encode(Sha256::digest(raw_pass.as_bytes()));
 
-        let rpc_url = std::env::var("RPC_URL")
-            .context("Missing required environment variable: RPC_URL")?;
-        let rpc_url_ws = std::env::var("RPC_URL_WS")
-            .context("Missing required environment variable: RPC_URL_WS")?;
+        // Hỗ trợ RPC_URLS (nhiều URL cách nhau bởi dấu phẩy) hoặc RPC_URL (1 URL)
+        let rpc_urls: Vec<String> = if let Ok(urls_str) = std::env::var("RPC_URLS") {
+            urls_str
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else if let Ok(url_str) = std::env::var("RPC_URL") {
+            url_str
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            return Err(anyhow::anyhow!("Missing required environment variable: RPC_URL or RPC_URLS"));
+        };
+
+        if rpc_urls.is_empty() {
+            return Err(anyhow::anyhow!("No valid RPC URLs configured"));
+        }
+        let rpc_url = rpc_urls[0].clone();
+
+        // Hỗ trợ WS_URLS (nhiều URL cách nhau bởi dấu phẩy) hoặc RPC_URL_WS (1 URL)
+        let ws_urls: Vec<String> = if let Ok(urls_str) = std::env::var("WS_URLS") {
+            urls_str
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else if let Ok(url_str) = std::env::var("RPC_URL_WS") {
+            url_str
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        } else {
+            vec![]
+        };
+        let rpc_url_ws = ws_urls.first().cloned().unwrap_or_else(|| rpc_url.replace("http", "ws"));
+
         let contract_address_str = std::env::var("CONTRACT_ADDRESS")
             .context("Missing required environment variable: CONTRACT_ADDRESS")?;
         let registry_address: Address = contract_address_str
@@ -49,7 +88,9 @@ impl AppConfig {
 
         Ok(Self {
             rpc_url,
+            rpc_urls,
             rpc_url_ws,
+            ws_urls,
             registry_address,
             private_key,
             storage_root,

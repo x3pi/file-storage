@@ -215,8 +215,11 @@ async fn catch_up_historical_deleted_events(app: Arc<App>, ranges: Vec<BlockRang
 
             let mut batch_succeeded = false;
 
-            match app.http_client.post(&app.config.rpc_url).json(&req).send().await {
-                Ok(resp) => match resp.json::<serde_json::Value>().await {
+            let rpc_url = app.get_rpc_url();
+            match app.http_client.post(&rpc_url).json(&req).send().await {
+                Ok(resp) => {
+                    app.record_rpc_success(&rpc_url);
+                    match resp.json::<serde_json::Value>().await {
                     Ok(json) => {
                         if let Some(result) = json.get("result") {
                             if result.is_null() {
@@ -293,8 +296,12 @@ async fn catch_up_historical_deleted_events(app: Arc<App>, ranges: Vec<BlockRang
                         }
                     }
                     Err(e) => log::warn!("⚠️ [CATCH-UP] Lỗi parse JSON response: {}", e),
-                },
-                Err(e) => log::warn!("⚠️ [CATCH-UP] Lỗi mạng khi gọi get_logs: {}", e),
+                }
+            }
+                Err(e) => {
+                    app.record_rpc_failure(&rpc_url);
+                    log::warn!("⚠️ [CATCH-UP] Lỗi mạng khi gọi get_logs: {}", e);
+                }
             }
 
             if batch_succeeded {
@@ -429,7 +436,9 @@ async fn listen_download_confirmed_internal(
             };
             
             let mut poll_succeeded = false;
-            if let Ok(response) = app.http_client.post(&app.config.rpc_url).json(&req).send().await {
+            let rpc_url = app.get_rpc_url();
+            if let Ok(response) = app.http_client.post(&rpc_url).json(&req).send().await {
+                app.record_rpc_success(&rpc_url);
                 if let Ok(json) = response.json::<serde_json::Value>().await {
                     if let Some(result) = json.get("result") {
                         if result.is_null() {
@@ -488,6 +497,7 @@ async fn listen_download_confirmed_internal(
                     }
                 }
             } else {
+                app.record_rpc_failure(&rpc_url);
                 log::warn!("⚠️ [EVENT DEBUG] Failed to send get_logs HTTP request for blocks {} to {}", last_block + 1, to_block);
             }
             
@@ -521,13 +531,22 @@ async fn get_block_number(app: &Arc<App>) -> Result<u64, String> {
         params: vec![],
     };
 
-    let response = app
+    let rpc_url = app.get_rpc_url();
+    let response = match app
         .http_client
-        .post(&app.config.rpc_url)
+        .post(&rpc_url)
         .json(&req)
         .send()
-        .await
-        .map_err(|e| format!("Request error: {}", e))?;
+        .await {
+            Ok(r) => {
+                app.record_rpc_success(&rpc_url);
+                r
+            }
+            Err(e) => {
+                app.record_rpc_failure(&rpc_url);
+                return Err(format!("Request error: {}", e));
+            }
+        };
 
     let json: serde_json::Value = response
         .json()

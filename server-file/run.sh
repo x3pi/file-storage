@@ -1,38 +1,38 @@
 #!/bin/bash
 
+# Đảm bảo đứng đúng thư mục script
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR"
+
 SESSION="rust_servers"
 
-# Xử lý cờ dòng lệnh: Mặc định tự động xóa thư mục storage, dùng --keep (-k) để giữ lại
-KEEP_STORAGE=false
-for arg in "$@"; do
-  case $arg in
-    --keep|-k)
-      KEEP_STORAGE=true
-      shift
-      ;;
-    --clean|-c)
-      KEEP_STORAGE=false
-      shift
-      ;;
-    --help|-h)
-      echo "Sử dụng: ./run.sh [TÙY CHỌN]"
-      echo "Tùy chọn:"
-      echo "  --keep, -k    Giữ lại thư mục storage hiện tại (mặc định sẽ tự động xóa)"
-      echo "  --clean, -c   Xóa thư mục storage trước khi chạy (mặc định)"
-      echo "  --help, -h    Hiển thị trợ giúp"
-      exit 0
-      ;;
-  esac
-done
+# ==============================================================================
+# QUY TẮC AN TOÀN DỮ LIỆU:
+# Tuyệt đối KHÔNG tự động xóa dữ liệu storage (./storage_7083, ./storage_7084).
+# Nếu muốn xóa dữ liệu, người dùng phải tự xóa thủ công bằng tay.
+# ==============================================================================
 
-# Nếu session đã tồn tại, thì attach lại luôn
-tmux has-session -t $SESSION 2>/dev/null
-if [ $? == 0 ]; then
-  echo "Session '$SESSION' already running. Attaching..."
-  tmux attach -t $SESSION
-  exit 0
+# 1. Tự động dừng cụm server cũ nếu đang chạy
+echo "🛑 Đang kiểm tra và dừng cụm server cũ..."
+if tmux has-session -t $SESSION 2>/dev/null; then
+  tmux kill-session -t $SESSION 2>/dev/null
+  echo " - Đã dừng tmux session '$SESSION'."
 fi
 
+# Dọn các tiến trình storage-rust cũ còn sót lại (nếu có)
+pkill -u "$USER" -f "target/release/storage-rust" 2>/dev/null
+sleep 1
+echo "✅ Cụm server cũ đã dừng hoàn toàn."
+
+# 2. Tự động build lại phiên bản release mới nhất
+echo "🔨 Đang kiểm tra & build Rust (release)..."
+if ! cargo build --release; then
+  echo "❌ Build thất bại! Vui lòng kiểm tra lỗi biên dịch ở trên trước khi khởi động server."
+  exit 1
+fi
+echo "✅ Build hoàn tất!"
+
+# 3. Lấy thông tin cấu hình từ file .env
 get_env_val() {
   local env_file="$1"
   local key="$2"
@@ -41,44 +41,20 @@ get_env_val() {
   fi
 }
 
-# Tự động dọn dẹp thư mục storage nếu không có cờ --keep
-if [ "$KEEP_STORAGE" = false ]; then
-  STORAGE1=$(get_env_val .env.server1 STORAGE_ROOT)
-  STORAGE2=$(get_env_val .env.server2 STORAGE_ROOT)
-
-  STORAGE1=${STORAGE1:-./storage_7083}
-  STORAGE2=${STORAGE2:-./storage_7084}
-
-  echo "🧹 [Clean] Đang tự động dọn dẹp thư mục storage ($STORAGE1, $STORAGE2)..."
-  echo "   (Mẹo: Dùng './run.sh --keep' nếu muốn giữ lại dữ liệu)"
-  rm -rf "$STORAGE1" "$STORAGE2"
-else
-  echo "💾 [Keep] Giữ lại dữ liệu các thư mục storage hiện tại."
-fi
-
-# Build release trước ở ngoài terminal để phát hiện ngay nếu có lỗi biên dịch
-echo "🔨 Đang kiểm tra & build Rust (release)..."
-if ! cargo build --release; then
-  echo "❌ Build thất bại! Vui lòng kiểm tra lỗi biên dịch ở trên trước khi khởi động server."
-  exit 1
-fi
-echo "✅ Build hoàn tất!"
-
-# Lấy địa chỉ QUIC từ file .env để hiển thị
 QUIC1=$(get_env_val .env.server1 QUIC_ADDR)
-QUIC1=${QUIC1:-0.0.0.0:7081}
+QUIC1=${QUIC1:-0.0.0.0:7083}
 
 QUIC2=$(get_env_val .env.server2 QUIC_ADDR)
-QUIC2=${QUIC2:-0.0.0.0:7082}
+QUIC2=${QUIC2:-0.0.0.0:7084}
 
-# Tạo session mới, pane 1 chạy server 1 với .env.server1
+# 4. Khởi động 2 server trong tmux session mới (Dữ liệu storage giữ nguyên 100%)
+echo "🚀 Đang khởi động Server 1 ($QUIC1) và Server 2 ($QUIC2)..."
 tmux new-session -d -s $SESSION -n server1 "echo 'Starting server 1 ($QUIC1) with .env.server1 (RELEASE)...'; ENV_FILE=.env.server1 ./target/release/storage-rust; echo ''; echo '⚠️ Server 1 đã dừng.'; exec bash"
 
-# Tạo thêm pane bên phải cho server 2 với .env.server2
 tmux split-window -h -t $SESSION "echo 'Starting server 2 ($QUIC2) with .env.server2 (RELEASE)...'; ENV_FILE=.env.server2 ./target/release/storage-rust; echo ''; echo '⚠️ Server 2 đã dừng.'; exec bash"
 
-# Điều chỉnh layout cho dễ nhìn
 tmux select-layout -t $SESSION tiled
 
-# Hiện GUI
+echo "✅ Khởi động thành công! Đang mở giao diện giám sát tmux..."
+echo "ℹ️  Mẹo: Bấm 'Ctrl + B' rồi bấm 'D' để thoát khỏi tmux mà server vẫn chạy ngầm."
 tmux attach -t $SESSION

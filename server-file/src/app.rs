@@ -42,6 +42,7 @@ pub struct App {
     pub valid_contracts_cache: Arc<DashMap<Address, (bool, std::time::Instant)>>,
     pub invalid_download_keys: Arc<DashMap<String, std::time::Instant>>,
     pub http_client: alloy::transports::http::Client,
+    pub rpc_manager: Arc<crate::rpc_manager::RpcManager>,
     pub admin_rate_limiter: Arc<DashMap<std::net::IpAddr, (u32, std::time::Instant)>>,
     pub pending_uploads_lock: Arc<tokio::sync::Mutex<()>>,
     pub pending_confirmations_lock: Arc<tokio::sync::Mutex<()>>,
@@ -73,6 +74,12 @@ impl App {
             .pool_max_idle_per_host(1000)
             .build()?;
 
+        let rpc_manager = crate::rpc_manager::RpcManager::new(
+            config.rpc_urls.clone(),
+            config.ws_urls.clone(),
+            http_client.clone(),
+        );
+
         Ok(Self {
             config,
             download_cache,
@@ -91,6 +98,7 @@ impl App {
             valid_contracts_cache: Arc::new(DashMap::new()),
             invalid_download_keys: Arc::new(DashMap::new()),
             http_client,
+            rpc_manager,
             admin_rate_limiter: Arc::new(DashMap::new()),
             pending_uploads_lock: Arc::new(tokio::sync::Mutex::new(())),
             pending_confirmations_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -105,9 +113,13 @@ impl App {
         let dummy_key = "0x0000000000000000000000000000000000000000000000000000000000000001";
         let wallet = PrivateKeySigner::from_str(dummy_key).unwrap();
         let http_client = alloy::transports::http::Client::builder().build().unwrap();
+        let rpc_urls = vec!["http://127.0.0.1:8545".to_string()];
+        let ws_urls = vec!["ws://127.0.0.1:8546".to_string()];
         let config = crate::config::AppConfig {
             rpc_url: "http://127.0.0.1:8545".to_string(),
+            rpc_urls: rpc_urls.clone(),
             rpc_url_ws: "ws://127.0.0.1:8546".to_string(),
+            ws_urls: ws_urls.clone(),
             registry_address: Address::ZERO,
             private_key: dummy_key.to_string(),
             storage_root: storage_root.to_string_lossy().to_string(),
@@ -115,6 +127,11 @@ impl App {
             wt_addr: "127.0.0.1:7081".to_string(),
             admin_log_password_hash: hex::encode(Sha256::digest(b"admin123")),
         };
+        let rpc_manager = crate::rpc_manager::RpcManager::new(
+            rpc_urls,
+            ws_urls,
+            http_client.clone(),
+        );
 
         Arc::new(Self {
             config,
@@ -134,15 +151,34 @@ impl App {
             valid_contracts_cache: Arc::new(DashMap::new()),
             invalid_download_keys: Arc::new(DashMap::new()),
             http_client,
+            rpc_manager,
             admin_rate_limiter: Arc::new(DashMap::new()),
             pending_uploads_lock: Arc::new(tokio::sync::Mutex::new(())),
             pending_confirmations_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
+    pub fn get_rpc_url(&self) -> String {
+        self.rpc_manager.get_rpc_url()
+    }
+
+    #[allow(dead_code)]
+    pub fn get_ws_url(&self) -> String {
+        self.rpc_manager.get_ws_url()
+    }
+
+    pub fn record_rpc_failure(&self, endpoint: &str) {
+        self.rpc_manager.record_failure(endpoint);
+    }
+
+    pub fn record_rpc_success(&self, endpoint: &str) {
+        self.rpc_manager.record_success(endpoint);
+    }
+
     /// Tạo contract instance cho READ operations (view functions)
     pub async fn contract(&self, contract_address: Address) -> Result<FilesInstance<impl alloy::providers::Provider + Clone>> {
-        let url = Url::parse(&self.config.rpc_url)?;
+        let rpc_url = self.get_rpc_url();
+        let url = Url::parse(&rpc_url)?;
         let http_transport = Http::with_client(self.http_client.clone(), url);
         let rpc_client = RpcClient::new(http_transport, true);
         let provider = RootProvider::new(rpc_client);
@@ -156,7 +192,8 @@ impl App {
         &self,
         contract_address: Address,
     ) -> Result<FilesInstance<impl alloy::providers::Provider + Clone>> {
-        let url = Url::parse(&self.config.rpc_url)?;
+        let rpc_url = self.get_rpc_url();
+        let url = Url::parse(&rpc_url)?;
         let http_transport = Http::with_client(self.http_client.clone(), url);
         let rpc_client = RpcClient::new(http_transport, true);
         let root_provider = RootProvider::<alloy::network::Ethereum>::new(rpc_client);
@@ -189,7 +226,8 @@ impl App {
         }
 
         // Dùng interface từ file registry_contract.rs
-        let url = Url::parse(&self.config.rpc_url)
+        let rpc_url = self.get_rpc_url();
+        let url = Url::parse(&rpc_url)
             .map_err(|e| format!("Invalid RPC URL: {}", e))?;
         let http_transport = Http::with_client(self.http_client.clone(), url);
         let rpc_client = RpcClient::new(http_transport, true);
@@ -198,12 +236,14 @@ impl App {
         let registry = crate::contracts::registry_contract::Registry::new(self.config.registry_address, provider);
         match registry.isContractValid(contract_address).call().await {
             Ok(result) => {
+                self.record_rpc_success(&rpc_url);
                 let is_valid = result;
                 log::info!("Contract {} is_valid: {}", contract_address, is_valid);
                 self.valid_contracts_cache.insert(contract_address, (is_valid, std::time::Instant::now()));
                 Ok(is_valid)
             }
             Err(e) => {
+                self.record_rpc_failure(&rpc_url);
                 log::error!("❌ Error calling registry isContractValid: {}", e);
                 Err(e.to_string())
             }
@@ -217,7 +257,8 @@ impl App {
 
     /// Đồng bộ danh sách contract hợp lệ từ Registry định kỳ
     pub async fn sync_registry_contracts(&self) {
-        let url = match Url::parse(&self.config.rpc_url) {
+        let rpc_url = self.get_rpc_url();
+        let url = match Url::parse(&rpc_url) {
             Ok(u) => u,
             Err(e) => {
                 log::error!("❌ [Registry Sync] Invalid RPC URL: {}", e);
@@ -231,6 +272,7 @@ impl App {
         let registry = crate::contracts::registry_contract::Registry::new(self.config.registry_address, provider);
         match registry.getRegisteredContracts(alloy::primitives::U256::ZERO, alloy::primitives::U256::from(500)).call().await {
             Ok(contracts) => {
+                self.record_rpc_success(&rpc_url);
                 let now = std::time::Instant::now();
                 use std::collections::HashSet;
                 let active_set: HashSet<Address> = contracts.iter().copied().collect();
@@ -253,6 +295,7 @@ impl App {
                 log::info!("🔄 [Registry Sync] Synced {} active contracts from registry successfully", contracts.len());
             }
             Err(e) => {
+                self.record_rpc_failure(&rpc_url);
                 log::warn!("⚠️ [Registry Sync] Failed to fetch registered contracts: {}", e);
             }
         }

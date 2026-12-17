@@ -1,0 +1,25 @@
+[Unit]
+Description=Rust File Storage Server (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=abc
+Group=abc
+WorkingDirectory=/home/abc/nhat/file-storage/server-file
+Environment=ENV_FILE=.env.%i
+ExecStart=/home/abc/nhat/file-storage/server-file/target/release/storage-rust
+Restart=always
+RestartSec=5
+LimitNOFILE=500288
+KillSignal=SIGINT
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=storage-rust-%i
+
+[Install]
+WantedBy=multi-user.target
+

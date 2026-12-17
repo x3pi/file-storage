@@ -1072,4 +1072,44 @@ async fn test_download_wal_written_on_completion() {
     cleanup_temp_env(storage_root, log_dir);
 }
 
+#[tokio::test]
+async fn test_rpc_manager_priority_failover_and_recovery() {
+    let rpc_urls = vec![
+        "http://116.118.92.254:8750".to_string(), // Node 1 (Primary)
+        "http://49.213.71.191:8750".to_string(),  // Node 2
+        "http://61.28.233.146:8750".to_string(),  // Node 3
+        "http://61.28.238.209:8750".to_string(), // Node 4 (Backup)
+        "http://61.28.238.209:8751".to_string(), // Node 5 (Backup)
+    ];
+    let ws_urls = vec![
+        "ws://116.118.92.254:8750/ws".to_string(),
+        "ws://49.213.71.191:8750/ws".to_string(),
+    ];
+    let http_client = alloy::transports::http::Client::builder().build().unwrap();
+    let manager = crate::rpc_manager::RpcManager::new(rpc_urls.clone(), ws_urls.clone(), http_client);
+
+    // 1. Mặc định: Luôn lấy node 1 (ưu tiên cao nhất)
+    assert_eq!(manager.get_rpc_url(), "http://116.118.92.254:8750");
+
+    // 2. Node 1 bị lỗi -> tự động nhảy sang node 2
+    manager.record_failure("http://116.118.92.254:8750");
+    assert_eq!(manager.get_rpc_url(), "http://49.213.71.191:8750");
+
+    // 3. Node 2 tiếp tục lỗi -> tự động nhảy sang node 3
+    manager.record_failure("http://49.213.71.191:8750");
+    assert_eq!(manager.get_rpc_url(), "http://61.28.233.146:8750");
+
+    // 4. Node 1 hồi phục (record_success) -> Phải tự động ưu tiên quay lại Node 1 ngay lập tức!
+    manager.record_success("http://116.118.92.254:8750");
+    assert_eq!(manager.get_rpc_url(), "http://116.118.92.254:8750");
+
+    // 5. Nếu tất cả các node đều bị lỗi, không được panic hay trả rỗng mà phải fallback về node 1
+    manager.record_failure("http://116.118.92.254:8750");
+    manager.record_failure("http://49.213.71.191:8750");
+    manager.record_failure("http://61.28.233.146:8750");
+    manager.record_failure("http://61.28.238.209:8750");
+    manager.record_failure("http://61.28.238.209:8751");
+    assert_eq!(manager.get_rpc_url(), "http://116.118.92.254:8750");
+}
+
 

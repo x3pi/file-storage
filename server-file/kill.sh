@@ -36,10 +36,10 @@ UNIQUE_PORTS=($(echo "${PORTS[@]}" | tr ' ' '\n' | sort -u | tr '\n' ' '))
 
 echo "🛑 Dừng tất cả tiến trình Rust đang chạy trên các cổng (${UNIQUE_PORTS[*]})..."
 for PORT in "${UNIQUE_PORTS[@]}"; do
-  PID=$(sudo lsof -t -i:$PORT 2>/dev/null)
+  PID=$(lsof -t -i:$PORT 2>/dev/null)
   if [ -n "$PID" ]; then
     echo " - Kill port $PORT (PID: $PID)"
-    sudo kill -9 $PID
+    kill -9 $PID 2>/dev/null || sudo kill -9 $PID 2>/dev/null
   else
     echo " - Port $PORT trống."
   fi

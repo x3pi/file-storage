@@ -176,12 +176,25 @@ pub async fn verify_upload_chunk(
                 return Err(format!("Contract {} is not registered or invalid", c_addr));
             }
 
+            let current_rpc = app.get_rpc_url();
             let contract = app
                 .contract(c_addr)
-                .await.map_err(|e| format!("Contract err: {}", e))?;
+                .await
+                .map_err(|e| {
+                    app.record_rpc_failure(&current_rpc);
+                    format!("Contract err: {}", e)
+                })?;
             
-            let result = contract.getFileInfo(alloy::primitives::B256::from(key_bytes)).call().await
-                .map_err(|e| format!("getFileInfo failed: {}", e))?;
+            let result = match contract.getFileInfo(alloy::primitives::B256::from(key_bytes)).call().await {
+                Ok(res) => {
+                    app.record_rpc_success(&current_rpc);
+                    res
+                }
+                Err(e) => {
+                    app.record_rpc_failure(&current_rpc);
+                    return Err(format!("getFileInfo failed: {}", e));
+                }
+            };
 
             // Kiểm tra file thực sự tồn tại trên SC
             if result.owner == Address::ZERO {
@@ -517,7 +530,14 @@ pub async fn confirm_upload_batch(app: Arc<App>, contract_address: alloy::primit
         return Ok(());
     }
 
-    let contract = app.contract_with_signer(contract_address).await.map_err(|e| e.to_string())?;
+    let current_rpc = app.get_rpc_url();
+    let contract = match app.contract_with_signer(contract_address).await {
+        Ok(c) => c,
+        Err(e) => {
+            app.record_rpc_failure(&current_rpc);
+            return Err(e.to_string());
+        }
+    };
 
     let mut keys = Vec::new();
     for key_hex in file_keys {
@@ -536,15 +556,33 @@ pub async fn confirm_upload_batch(app: Arc<App>, contract_address: alloy::primit
         return Ok(());
     }
     
-    let pending_tx = contract.confirmServerUploadBatch(keys).send().await
-        .map_err(|e| format!("Failed to send tx: {}", e))?;
+    let pending_tx = match contract.confirmServerUploadBatch(keys).send().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            app.record_rpc_failure(&current_rpc);
+            return Err(format!("Failed to send tx: {}", e));
+        }
+    };
 
-    let receipt = tokio::time::timeout(
+    let receipt = match tokio::time::timeout(
         tokio::time::Duration::from_secs(60),
         pending_tx.get_receipt()
-    ).await
-    .map_err(|_| "Timeout waiting for confirmServerUploadBatch receipt (60s)".to_string())?
-    .map_err(|e| format!("Failed to get receipt: {}", e))?;
+    ).await {
+        Ok(res) => match res {
+            Ok(rcpt) => {
+                app.record_rpc_success(&current_rpc);
+                rcpt
+            }
+            Err(e) => {
+                app.record_rpc_failure(&current_rpc);
+                return Err(format!("Failed to get receipt: {}", e));
+            }
+        },
+        Err(_) => {
+            app.record_rpc_failure(&current_rpc);
+            return Err("Timeout waiting for confirmServerUploadBatch receipt (60s)".to_string());
+        }
+    };
 
     if receipt.status() {
         log::info!("✅ confirmServerUploadBatch success! TxHash: {}", receipt.transaction_hash);
@@ -564,17 +602,44 @@ pub async fn handle_confirm_download(
     let download_key_bytes = hex::decode(download_key_clean)?;
     let download_key_b256 = alloy::primitives::B256::from_slice(&download_key_bytes);
     let c_addr = contract_address.parse::<alloy::primitives::Address>()?;
-    let contract = app.contract_with_signer(c_addr).await?;
-    let pending_tx = contract
+    let current_rpc = app.get_rpc_url();
+    let contract = match app.contract_with_signer(c_addr).await {
+        Ok(c) => c,
+        Err(e) => {
+            app.record_rpc_failure(&current_rpc);
+            return Err(e.into());
+        }
+    };
+    let pending_tx = match contract
         .confirmServerDownload(download_key_b256)
         .send()
-        .await?;
+        .await {
+            Ok(tx) => tx,
+            Err(e) => {
+                app.record_rpc_failure(&current_rpc);
+                return Err(e.into());
+            }
+        };
 
-    let receipt = tokio::time::timeout(
+    let receipt = match tokio::time::timeout(
         tokio::time::Duration::from_secs(60),
         pending_tx.get_receipt()
-    ).await
-    .map_err(|_| "Timeout waiting for confirmServerDownload receipt (60s)")??;
+    ).await {
+        Ok(res) => match res {
+            Ok(rcpt) => {
+                app.record_rpc_success(&current_rpc);
+                rcpt
+            }
+            Err(e) => {
+                app.record_rpc_failure(&current_rpc);
+                return Err(e.into());
+            }
+        },
+        Err(_) => {
+            app.record_rpc_failure(&current_rpc);
+            return Err("Timeout waiting for confirmServerDownload receipt (60s)".into());
+        }
+    };
     
     if receipt.status() {
         log::info!("✅ confirmServerDownload success! TxHash: {}", receipt.transaction_hash);

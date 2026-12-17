@@ -6,6 +6,7 @@ mod contracts;
 mod wt_server;
 mod listener;
 mod models;
+pub mod rpc_manager;
 
 mod server;
 mod sweeper;
